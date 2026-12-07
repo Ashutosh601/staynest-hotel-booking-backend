@@ -48,6 +48,10 @@ public class BookingServiceImpl implements BookingService{
     private final InventoryRepository inventoryRepository;
     private final CheckoutService checkoutService;
     private final PricingService pricingService;
+    private final StripeWebhookEventRepository webhookEventRepository;
+    private final BookingRules bookingRules;
+    private final java.time.Clock clock;
+    private final PaymentWorkflowService paymentWorkflowService;
 
     @Value("${frontend.url}")
     private String frontendUrl;
@@ -65,24 +69,28 @@ public class BookingServiceImpl implements BookingService{
         Room room = roomRepository.findById(bookingRequest.getRoomId()).orElseThrow(() ->
                 new ResourceNotFoundException("Room not found with id: "+bookingRequest.getRoomId()));
 
+        long daysCount = bookingRules.validateAndCountNights(bookingRequest);
+        if (!room.getHotel().getId().equals(hotel.getId())) {
+            throw new IllegalArgumentException("The selected room does not belong to this hotel");
+        }
         List<Inventory> inventoryList = inventoryRepository.findAndLockAvailableInventory(room.getId(),
                 bookingRequest.getCheckInDate(), bookingRequest.getCheckOutDate(), bookingRequest.getRoomsCount());
-
-        long daysCount = ChronoUnit.DAYS.between(bookingRequest.getCheckInDate(), bookingRequest.getCheckOutDate())+1;
 
         if (inventoryList.size() != daysCount) {
             throw new IllegalStateException("Room is not available anymore");
         }
 
         // Reserve the room/ update the booked count of inventories
-        inventoryRepository.initBooking(room.getId(), bookingRequest.getCheckInDate(),
+        int reservedDays = inventoryRepository.initBooking(room.getId(), bookingRequest.getCheckInDate(),
                 bookingRequest.getCheckOutDate(), bookingRequest.getRoomsCount());
+        if (reservedDays != daysCount) throw new IllegalStateException("Inventory changed while reserving; retry the booking");
 
         BigDecimal priceForOneRoom = pricingService.calculateTotalPrice(inventoryList);
         BigDecimal totalPrice = priceForOneRoom.multiply(BigDecimal.valueOf(bookingRequest.getRoomsCount()));
 
         Booking booking = Booking.builder()
                 .bookingStatus(BookingStatus.RESERVED)
+                .expiresAt(LocalDateTime.now(clock).plusMinutes(10))
                 .hotel(hotel)
                 .room(room)
                 .checkInDate(bookingRequest.getCheckInDate())
@@ -102,7 +110,7 @@ public class BookingServiceImpl implements BookingService{
 
         log.info("Adding guests for booking with id: {}", bookingId);
 
-        Booking booking = bookingRepository.findById(bookingId).orElseThrow(() ->
+        Booking booking = bookingRepository.findWithPaymentDataById(bookingId).orElseThrow(() ->
                 new ResourceNotFoundException("Booking not found with id: "+bookingId));
         User user = getCurrentUser();
 
@@ -130,9 +138,8 @@ public class BookingServiceImpl implements BookingService{
     }
 
     @Override
-    @Transactional
     public String initiatePayments(Long bookingId) {
-        Booking booking = bookingRepository.findById(bookingId).orElseThrow(
+        Booking booking = bookingRepository.findWithPaymentDataById(bookingId).orElseThrow(
                 () -> new ResourceNotFoundException("Booking not found with id: "+bookingId)
         );
         User user = getCurrentUser();
@@ -143,84 +150,55 @@ public class BookingServiceImpl implements BookingService{
             throw new IllegalStateException("Booking has already expired");
         }
 
-        String sessionUrl = checkoutService.getCheckoutSession(booking,
-                frontendUrl+"/payments/" +bookingId +"/status",
-                frontendUrl+"/payments/" +bookingId +"/status");
-
         booking.setBookingStatus(BookingStatus.PAYMENTS_PENDING);
         bookingRepository.save(booking);
-
-        return sessionUrl;
+        return checkoutService.getCheckoutSession(booking,
+                frontendUrl + "/payments/" + bookingId + "/status",
+                frontendUrl + "/payments/" + bookingId + "/status");
     }
 
     @Override
     @Transactional
     public void capturePayment(Event event) {
+        if (event.getId() == null || event.getId().isBlank()) {
+            throw new IllegalArgumentException("Stripe event ID is required");
+        }
+        if (webhookEventRepository.existsById(event.getId())) return;
         if ("checkout.session.completed".equals(event.getType())) {
             Session session = (Session) event.getDataObjectDeserializer().getObject().orElse(null);
-            if (session == null) return;
-
-            String sessionId = session.getId();
-            Booking booking =
-                    bookingRepository.findByPaymentSessionId(sessionId).orElseThrow(() ->
-                            new ResourceNotFoundException("Booking not found for session ID: "+sessionId));
-
-            booking.setBookingStatus(BookingStatus.CONFIRMED);
-            bookingRepository.save(booking);
-
-            inventoryRepository.findAndLockReservedInventory(booking.getRoom().getId(), booking.getCheckInDate(),
-                    booking.getCheckOutDate(), booking.getRoomsCount());
-
-            inventoryRepository.confirmBooking(booking.getRoom().getId(), booking.getCheckInDate(),
-                    booking.getCheckOutDate(), booking.getRoomsCount());
-
-            log.info("Successfully confirmed the booking for Booking ID: {}", booking.getId());
-        } else {
-            log.warn("Unhandled event type: {}", event.getType());
+            if (session == null) throw new IllegalStateException("Stripe checkout session payload was not available");
+            Booking booking = bookingRepository.findByPaymentSessionId(session.getId()).orElseThrow(() ->
+                    new ResourceNotFoundException("Booking not found for payment session"));
+            if (booking.getBookingStatus() == BookingStatus.PAYMENTS_PENDING) {
+                long nights = ChronoUnit.DAYS.between(booking.getCheckInDate(), booking.getCheckOutDate());
+                List<Inventory> reserved = inventoryRepository.findAndLockReservedInventory(
+                        booking.getRoom().getId(), booking.getCheckInDate(),
+                        booking.getCheckOutDate(), booking.getRoomsCount());
+                if (reserved.size() != nights) {
+                    throw new IllegalStateException("Reserved inventory is inconsistent; manual review required");
+                }
+                int confirmedDays = inventoryRepository.confirmBooking(booking.getRoom().getId(),
+                        booking.getCheckInDate(), booking.getCheckOutDate(), booking.getRoomsCount());
+                if (confirmedDays != nights) {
+                    throw new IllegalStateException("Inventory changed while confirming payment");
+                }
+                booking.setBookingStatus(BookingStatus.CONFIRMED);
+                bookingRepository.save(booking);
+            } else if (booking.getBookingStatus() != BookingStatus.CONFIRMED) {
+                throw new IllegalStateException("Payment completion conflicts with booking state");
+            }
         }
+        webhookEventRepository.save(new StripeWebhookEvent(
+                event.getId(), event.getType(), java.time.Instant.now()));
     }
-
     @Override
-    @Transactional
     public void cancelBooking(Long bookingId) {
-        Booking booking = bookingRepository.findById(bookingId).orElseThrow(
-                () -> new ResourceNotFoundException("Booking not found with id: "+bookingId)
-        );
-        User user = getCurrentUser();
-        if (!user.equals(booking.getUser())) {
-            throw new UnAuthorisedException("Booking does not belong to this user with id: "+user.getId());
-        }
-
-        if(booking.getBookingStatus() != BookingStatus.CONFIRMED) {
-            throw new IllegalStateException("Only confirmed bookings can be cancelled");
-        }
-
-        booking.setBookingStatus(BookingStatus.CANCELLED);
-        bookingRepository.save(booking);
-
-        inventoryRepository.findAndLockReservedInventory(booking.getRoom().getId(), booking.getCheckInDate(),
-                booking.getCheckOutDate(), booking.getRoomsCount());
-
-        inventoryRepository.cancelBooking(booking.getRoom().getId(), booking.getCheckInDate(),
-                booking.getCheckOutDate(), booking.getRoomsCount());
-
-        // handle the refund
-
-        try {
-            Session session = Session.retrieve(booking.getPaymentSessionId());
-            RefundCreateParams refundParams = RefundCreateParams.builder()
-                    .setPaymentIntent(session.getPaymentIntent())
-                    .build();
-
-            Refund.create(refundParams);
-        } catch (StripeException e) {
-            throw new RuntimeException(e);
-        }
+        paymentWorkflowService.cancelAndRefund(bookingId);
     }
 
     @Override
     public BookingStatus getBookingStatus(Long bookingId) {
-        Booking booking = bookingRepository.findById(bookingId).orElseThrow(
+        Booking booking = bookingRepository.findWithPaymentDataById(bookingId).orElseThrow(
                 () -> new ResourceNotFoundException("Booking not found with id: "+bookingId)
         );
         User user = getCurrentUser();
@@ -291,6 +269,6 @@ public class BookingServiceImpl implements BookingService{
     }
 
     public boolean hasBookingExpired(Booking booking) {
-        return booking.getCreatedAt().plusMinutes(10).isBefore(LocalDateTime.now());
+        return booking.getExpiresAt() != null && booking.getExpiresAt().isBefore(LocalDateTime.now(clock));
     }
 }

@@ -1,0 +1,23 @@
+[Unit]
+Description=StayNest Java booking API
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=staynest
+Group=staynest
+WorkingDirectory=/opt/staynest/api
+EnvironmentFile=/etc/staynest/api.env
+ExecStart=/usr/bin/java -XX:MaxRAMPercentage=75 -jar /opt/staynest/api/staynest-api.jar
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=40
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/staynest
+
+[Install]
+WantedBy=multi-user.target

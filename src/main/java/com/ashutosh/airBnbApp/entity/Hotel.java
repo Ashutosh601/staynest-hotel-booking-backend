@@ -25,10 +25,10 @@ public class Hotel {
 
     private String city;
 
-    @Column(columnDefinition = "TEXT[]")
+    @Column(columnDefinition = "TEXT ARRAY")
     private String[] photos;
 
-    @Column(columnDefinition = "TEXT[]")
+    @Column(columnDefinition = "TEXT ARRAY")
     private String[] amenities;
 
     @CreationTimestamp

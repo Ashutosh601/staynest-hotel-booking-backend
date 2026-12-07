@@ -8,6 +8,7 @@ import com.stripe.model.Customer;
 import com.stripe.model.checkout.Session;
 import com.stripe.param.CustomerCreateParams;
 import com.stripe.param.checkout.SessionCreateParams;
+import com.stripe.net.RequestOptions;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -27,12 +28,16 @@ public class CheckoutServiceImpl implements CheckoutService{
         log.info("Creating session for booking with ID: {}", booking.getId());
         User user = (User) SecurityContextHolder.getContext().getAuthentication().getPrincipal();
 
+        if (com.stripe.Stripe.apiKey == null || com.stripe.Stripe.apiKey.isBlank()) {
+            throw new IllegalStateException("Stripe test credentials are not configured");
+        }
         try {
             CustomerCreateParams customerParams = CustomerCreateParams.builder()
                     .setName(user.getName())
                     .setEmail(user.getEmail())
                     .build();
-            Customer customer = Customer.create(customerParams);
+            Customer customer = Customer.create(customerParams, RequestOptions.builder()
+                    .setIdempotencyKey("staynest-customer-" + booking.getId()).build());
 
             SessionCreateParams sessionParams = SessionCreateParams.builder()
                     .setMode(SessionCreateParams.Mode.PAYMENT)
@@ -46,7 +51,7 @@ public class CheckoutServiceImpl implements CheckoutService{
                                     .setPriceData(
                                             SessionCreateParams.LineItem.PriceData.builder()
                                                     .setCurrency("inr")
-                                                    .setUnitAmount(booking.getAmount().multiply(BigDecimal.valueOf(100)).longValue())
+                                                    .setUnitAmount(booking.getAmount().multiply(BigDecimal.valueOf(100)).longValueExact())
                                                     .setProductData(
                                                             SessionCreateParams.LineItem.PriceData.ProductData.builder()
                                                                     .setName(booking.getHotel().getName() +" : "+ booking.getRoom().getType())
@@ -59,7 +64,8 @@ public class CheckoutServiceImpl implements CheckoutService{
                     )
                     .build();
 
-            Session session = Session.create(sessionParams);
+            Session session = Session.create(sessionParams, RequestOptions.builder()
+                    .setIdempotencyKey("staynest-checkout-" + booking.getId()).build());
 
             booking.setPaymentSessionId(session.getId());
             bookingRepository.save(booking);

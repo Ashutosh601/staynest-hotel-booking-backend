@@ -3,6 +3,7 @@ package com.ashutosh.airBnbApp.security;
 import com.ashutosh.airBnbApp.entity.User;
 import com.ashutosh.airBnbApp.service.UserService;
 import io.jsonwebtoken.JwtException;
+import org.springframework.security.authentication.BadCredentialsException;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -42,10 +43,8 @@ public class JWTAuthFilter extends OncePerRequestFilter {
 
             String token = requestTokenHeader.substring(7).trim();
 
-            System.out.println("Authorization Header = " + requestTokenHeader);
-            System.out.println("Token = " + token);
 
-            Long userId = jwtService.getUserIdFromToken(token);
+            Long userId = jwtService.getUserIdFromAccessToken(token);
 
             if (userId != null && SecurityContextHolder.getContext().getAuthentication() == null) {
                 User user = userService.getUserById(userId);
@@ -58,8 +57,8 @@ public class JWTAuthFilter extends OncePerRequestFilter {
                 SecurityContextHolder.getContext().setAuthentication(authenticationToken);
             }
             filterChain.doFilter(request, response);
-        } catch (JwtException ex) {
-            handlerExceptionResolver.resolveException(request, response, null, ex);
+        } catch (JwtException | IllegalArgumentException ex) {
+            handlerExceptionResolver.resolveException(request, response, null, new BadCredentialsException("Invalid bearer token"));
         }
     }
     @Override
