@@ -17,7 +17,7 @@ public interface HotelMinPriceRepository extends JpaRepository<HotelMinPrice, Lo
     @Query("""
             SELECT new com.ashutosh.airBnbApp.dto.HotelPriceDto(m.hotel, AVG(m.price))
             FROM HotelMinPrice m
-            WHERE m.hotel.city = :city
+            WHERE LOWER(m.hotel.city) = LOWER(:city)
                 AND m.date >= :startDate AND m.date < :endDate
                 AND m.hotel.active = true
                 AND EXISTS (
@@ -27,6 +27,7 @@ public interface HotelMinPriceRepository extends JpaRepository<HotelMinPrice, Lo
                 )
             GROUP BY m.hotel
             HAVING COUNT(DISTINCT m.date) = :dateCount
+            ORDER BY MIN(m.hotel.id) ASC
            """)    Page<HotelPriceDto> findHotelsWithAvailableInventory(
             @Param("city") String city,
             @Param("startDate") LocalDate startDate,

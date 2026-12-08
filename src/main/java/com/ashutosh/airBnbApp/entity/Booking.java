@@ -72,4 +72,7 @@ public class Booking {
 
     private String refundId;
 
+    @Column(name = "pricing_breakdown", columnDefinition = "TEXT")
+    private String pricingBreakdown;
+
 }

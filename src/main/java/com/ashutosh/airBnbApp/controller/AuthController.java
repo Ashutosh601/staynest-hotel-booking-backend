@@ -17,6 +17,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.beans.factory.annotation.Value;
 
 import java.util.Arrays;
 import jakarta.validation.Valid;
@@ -27,6 +28,12 @@ import jakarta.validation.Valid;
 public class AuthController {
 
     private final AuthService authService;
+
+    @Value("${security.refresh-cookie.secure:true}")
+    private boolean refreshCookieSecure;
+
+    @Value("${jwt.refresh-token-seconds:15552000}")
+    private int refreshTokenSeconds;
 
     @PostMapping("/signup")
     @Operation(summary = "Create a new account", tags = {"Auth"})
@@ -41,6 +48,10 @@ public class AuthController {
 
         Cookie cookie = new Cookie("refreshToken", tokens[1]);
         cookie.setHttpOnly(true);
+        cookie.setSecure(refreshCookieSecure);
+        cookie.setPath("/api/v1/auth/refresh");
+        cookie.setMaxAge(refreshTokenSeconds);
+        cookie.setAttribute("SameSite", "Strict");
 
         httpServletResponse.addCookie(cookie);
         return ResponseEntity.ok(new LoginResponseDto(tokens[0]));

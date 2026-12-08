@@ -115,6 +115,8 @@ public class HotelServiceImpl implements HotelService{
             throw new UnAuthorisedException("This user does not own this hotel with id: "+hotelId);
         }
 
+        if (Boolean.TRUE.equals(hotel.getActive())) return;
+
         hotel.setActive(true);
 
         // assuming only do it once

@@ -4,11 +4,12 @@ import hmac
 import os
 import re
 import uuid
-from typing import Any
+from collections.abc import Awaitable, Callable
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from starlette.responses import Response
 
 from staynest_intelligence.domain import (
     AnalyticsRequest,
@@ -26,6 +27,14 @@ from staynest_intelligence.domain import (
     risk_signals,
     suggest_price,
     summarize,
+)
+from staynest_intelligence.optimization import (
+    RevenueOptimizationRequest,
+    RevenueOptimizationResponse,
+    RoomAllocationRequest,
+    RoomAllocationResponse,
+    allocate_rooms,
+    optimize_revenue,
 )
 
 app = FastAPI(
@@ -45,7 +54,9 @@ _CORRELATION_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 
 
 @app.middleware("http")
-async def correlation_id(request: Request, call_next: Any):
+async def correlation_id(
+    request: Request, call_next: Callable[[Request], Awaitable[Response]]
+) -> Response:
     incoming = request.headers.get("X-Correlation-ID", "")
     identifier = incoming if _CORRELATION_PATTERN.fullmatch(incoming) else str(uuid.uuid4())
     response = await call_next(request)
@@ -66,6 +77,7 @@ async def validation_error_handler(_: Request, exc: RequestValidationError) -> J
         status_code=422,
         content={"error": {"code": "VALIDATION_ERROR", "message": "Request validation failed"}},
     )
+
 
 @app.exception_handler(HTTPException)
 async def http_error_handler(_: Request, exc: HTTPException) -> JSONResponse:
@@ -134,3 +146,23 @@ async def analytics(payload: AnalyticsRequest) -> AnalyticsResponse:
 )
 async def risk(payload: RiskRequest) -> RiskResponse:
     return RiskResponse(signals=risk_signals(payload.subjects))
+
+
+@app.post(
+    "/api/v1/optimization/allocate",
+    response_model=RoomAllocationResponse,
+    dependencies=[Depends(require_service_token)],
+    tags=["internal optimization"],
+)
+async def allocation(payload: RoomAllocationRequest) -> RoomAllocationResponse:
+    return allocate_rooms(payload)
+
+
+@app.post(
+    "/api/v1/optimization/revenue",
+    response_model=RevenueOptimizationResponse,
+    dependencies=[Depends(require_service_token)],
+    tags=["internal optimization"],
+)
+async def revenue_optimization(payload: RevenueOptimizationRequest) -> RevenueOptimizationResponse:
+    return optimize_revenue(payload)

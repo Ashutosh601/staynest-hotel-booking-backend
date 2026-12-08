@@ -22,6 +22,11 @@ public interface BookingRepository extends JpaRepository<Booking, Long> {
     @Query("select b from Booking b where b.id = :id")
     Optional<Booking> findByIdForUpdate(@Param("id") Long id);
 
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @EntityGraph(attributePaths = {"hotel", "room", "user"})
+    @Query("select b from Booking b where b.id = :id")
+    Optional<Booking> findWithPaymentDataByIdForUpdate(@Param("id") Long id);
+
     @EntityGraph(attributePaths = {"hotel", "room", "user"})
     @Query("select b from Booking b where b.id = :id")
     Optional<Booking> findWithPaymentDataById(@Param("id") Long id);

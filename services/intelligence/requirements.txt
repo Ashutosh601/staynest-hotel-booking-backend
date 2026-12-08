@@ -9,4 +9,6 @@ pytest-cov==7.1.0
 ruff==0.17.6
 locust==2.48.0
 
-httpx2==2.18.1
+scipy==1.18.1
+anyio==4.14.2
+idna==3.21

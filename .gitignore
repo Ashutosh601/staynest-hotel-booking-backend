@@ -37,9 +37,11 @@ build/
 __pycache__/
 .pytest_cache/
 .ruff_cache/
+.mypy_cache/
 .coverage
 htmlcov/
 services/intelligence/artifacts/
 
 # Pytest worker coverage fragments
 .coverage.*
+.staynest-pg-test/

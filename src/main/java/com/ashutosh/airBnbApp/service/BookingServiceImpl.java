@@ -11,6 +11,8 @@ import com.ashutosh.airBnbApp.exception.ResourceNotFoundException;
 import com.ashutosh.airBnbApp.exception.UnAuthorisedException;
 import com.ashutosh.airBnbApp.repository.*;
 import com.ashutosh.airBnbApp.strategy.PricingService;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.stripe.exception.StripeException;
 import com.stripe.model.Event;
 import com.stripe.model.Refund;
@@ -52,6 +54,9 @@ public class BookingServiceImpl implements BookingService{
     private final BookingRules bookingRules;
     private final java.time.Clock clock;
     private final PaymentWorkflowService paymentWorkflowService;
+    private final ObjectMapper objectMapper;
+    private final OutboxService outbox;
+    private final BookingStateTransitions stateTransitions;
 
     @Value("${frontend.url}")
     private String frontendUrl;
@@ -85,8 +90,14 @@ public class BookingServiceImpl implements BookingService{
                 bookingRequest.getCheckOutDate(), bookingRequest.getRoomsCount());
         if (reservedDays != daysCount) throw new IllegalStateException("Inventory changed while reserving; retry the booking");
 
-        BigDecimal priceForOneRoom = pricingService.calculateTotalPrice(inventoryList);
-        BigDecimal totalPrice = priceForOneRoom.multiply(BigDecimal.valueOf(bookingRequest.getRoomsCount()));
+        PricingService.BookingPriceSnapshot priceSnapshot = pricingService.calculateBookingPrice(
+                inventoryList, bookingRequest.getRoomsCount());
+        String pricingBreakdown;
+        try {
+            pricingBreakdown = objectMapper.writeValueAsString(priceSnapshot);
+        } catch (JsonProcessingException exception) {
+            throw new IllegalStateException("Could not persist booking price breakdown", exception);
+        }
 
         Booking booking = Booking.builder()
                 .bookingStatus(BookingStatus.RESERVED)
@@ -97,10 +108,15 @@ public class BookingServiceImpl implements BookingService{
                 .checkOutDate(bookingRequest.getCheckOutDate())
                 .user(getCurrentUser())
                 .roomsCount(bookingRequest.getRoomsCount())
-                .amount(totalPrice)
+                .amount(priceSnapshot.totalAmount())
+                .pricingBreakdown(pricingBreakdown)
                 .build();
 
         booking = bookingRepository.save(booking);
+        outbox.record("booking", booking.getId(), "BOOKING_RESERVED", java.util.Map.of(
+                "booking_id", booking.getId(), "hotel_id", hotel.getId(), "room_id", room.getId(),
+                "check_in", booking.getCheckInDate(), "check_out", booking.getCheckOutDate(),
+                "rooms", booking.getRoomsCount(), "amount", booking.getAmount()));
         return modelMapper.map(booking, BookingDto.class);
     }
 
@@ -110,7 +126,7 @@ public class BookingServiceImpl implements BookingService{
 
         log.info("Adding guests for booking with id: {}", bookingId);
 
-        Booking booking = bookingRepository.findWithPaymentDataById(bookingId).orElseThrow(() ->
+        Booking booking = bookingRepository.findWithPaymentDataByIdForUpdate(bookingId).orElseThrow(() ->
                 new ResourceNotFoundException("Booking not found with id: "+bookingId));
         User user = getCurrentUser();
 
@@ -129,6 +145,9 @@ public class BookingServiceImpl implements BookingService{
         for (Long guestId: guestIdList) {
             Guest guest = guestRepository.findById(guestId)
                     .orElseThrow(() -> new ResourceNotFoundException("Guest not found with id: "+guestId));
+            if (!user.equals(guest.getUser())) {
+                throw new AccessDeniedException("A booking can only include guests owned by the current user");
+            }
             booking.getGuests().add(guest);
         }
 
@@ -139,19 +158,10 @@ public class BookingServiceImpl implements BookingService{
 
     @Override
     public String initiatePayments(Long bookingId) {
+        stateTransitions.beginPayment(bookingId);
         Booking booking = bookingRepository.findWithPaymentDataById(bookingId).orElseThrow(
                 () -> new ResourceNotFoundException("Booking not found with id: "+bookingId)
         );
-        User user = getCurrentUser();
-        if (!user.equals(booking.getUser())) {
-            throw new UnAuthorisedException("Booking does not belong to this user with id: "+user.getId());
-        }
-        if (hasBookingExpired(booking)) {
-            throw new IllegalStateException("Booking has already expired");
-        }
-
-        booking.setBookingStatus(BookingStatus.PAYMENTS_PENDING);
-        bookingRepository.save(booking);
         return checkoutService.getCheckoutSession(booking,
                 frontendUrl + "/payments/" + bookingId + "/status",
                 frontendUrl + "/payments/" + bookingId + "/status");
@@ -164,32 +174,28 @@ public class BookingServiceImpl implements BookingService{
             throw new IllegalArgumentException("Stripe event ID is required");
         }
         if (webhookEventRepository.existsById(event.getId())) return;
-        if ("checkout.session.completed".equals(event.getType())) {
+        String eventType = event.getType();
+        if ("checkout.session.completed".equals(eventType)
+                || "checkout.session.async_payment_succeeded".equals(eventType)) {
+            Session session = (Session) event.getDataObjectDeserializer().getObject().orElse(null);
+            if (session == null) throw new IllegalStateException("Stripe checkout session payload was not available");
+            if (!"paid".equalsIgnoreCase(session.getPaymentStatus())) {
+                webhookEventRepository.save(new StripeWebhookEvent(
+                        event.getId(), eventType, java.time.Instant.now()));
+                return;
+            }
+            Booking booking = bookingRepository.findByPaymentSessionId(session.getId()).orElseThrow(() ->
+                    new ResourceNotFoundException("Booking not found for payment session"));
+            stateTransitions.completePayment(booking.getId());
+        } else if ("checkout.session.async_payment_failed".equals(eventType)
+                || "checkout.session.expired".equals(eventType)) {
             Session session = (Session) event.getDataObjectDeserializer().getObject().orElse(null);
             if (session == null) throw new IllegalStateException("Stripe checkout session payload was not available");
             Booking booking = bookingRepository.findByPaymentSessionId(session.getId()).orElseThrow(() ->
                     new ResourceNotFoundException("Booking not found for payment session"));
-            if (booking.getBookingStatus() == BookingStatus.PAYMENTS_PENDING) {
-                long nights = ChronoUnit.DAYS.between(booking.getCheckInDate(), booking.getCheckOutDate());
-                List<Inventory> reserved = inventoryRepository.findAndLockReservedInventory(
-                        booking.getRoom().getId(), booking.getCheckInDate(),
-                        booking.getCheckOutDate(), booking.getRoomsCount());
-                if (reserved.size() != nights) {
-                    throw new IllegalStateException("Reserved inventory is inconsistent; manual review required");
-                }
-                int confirmedDays = inventoryRepository.confirmBooking(booking.getRoom().getId(),
-                        booking.getCheckInDate(), booking.getCheckOutDate(), booking.getRoomsCount());
-                if (confirmedDays != nights) {
-                    throw new IllegalStateException("Inventory changed while confirming payment");
-                }
-                booking.setBookingStatus(BookingStatus.CONFIRMED);
-                bookingRepository.save(booking);
-            } else if (booking.getBookingStatus() != BookingStatus.CONFIRMED) {
-                throw new IllegalStateException("Payment completion conflicts with booking state");
-            }
+            stateTransitions.failPendingPayment(booking.getId(), eventType);
         }
-        webhookEventRepository.save(new StripeWebhookEvent(
-                event.getId(), event.getType(), java.time.Instant.now()));
+        webhookEventRepository.save(new StripeWebhookEvent(event.getId(), eventType, java.time.Instant.now()));
     }
     @Override
     public void cancelBooking(Long bookingId) {

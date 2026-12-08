@@ -11,15 +11,11 @@ public class StripeConfig {
             @Value("${stripe.webhook.secret:}") String webhookSecret,
             @Value("${stripe.mode:test}") String stripeMode) {
         String mode = stripeMode.toLowerCase(java.util.Locale.ROOT);
-        if (!mode.equals("test") && !mode.equals("live")) {
-            throw new IllegalStateException("STRIPE_MODE must be either test or live");
+        if (!mode.equals("test")) {
+            throw new IllegalStateException("Only Stripe test mode is supported");
         }
-        String expectedPrefix = mode.equals("live") ? "sk_live_" : "sk_test_";
-        if (!stripeSecretKey.isBlank() && !stripeSecretKey.startsWith(expectedPrefix)) {
-            throw new IllegalStateException("STRIPE_SECRET_KEY does not match STRIPE_MODE");
-        }
-        if (mode.equals("live") && stripeSecretKey.isBlank()) {
-            throw new IllegalStateException("STRIPE_SECRET_KEY is required in live mode");
+        if (!stripeSecretKey.isBlank() && !stripeSecretKey.startsWith("sk_test_")) {
+            throw new IllegalStateException("STRIPE_SECRET_KEY must be a test-mode key");
         }
         if (!stripeSecretKey.isBlank() && (webhookSecret == null || webhookSecret.isBlank())) {
             throw new IllegalStateException("STRIPE_WEBHOOK_SECRET is required when Stripe is configured");

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import os
 from datetime import date
 from functools import lru_cache
 from math import pi
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -217,10 +219,57 @@ def synthetic_history(days: int = 1095, seed: int = 42) -> pd.DataFrame:
     )
 
 
+def load_history_csv(path: str | Path) -> pd.DataFrame:
+    """Load aggregated, non-personal daily demand data from an operator-managed CSV."""
+    frame = pd.read_csv(path)
+    required = {"date", "lead_time_days", "occupancy_rate", "bookings"}
+    missing = required - set(frame.columns)
+    if missing:
+        raise ValueError(f"forecast CSV is missing columns: {', '.join(sorted(missing))}")
+    frame = frame[list(sorted(required))].copy()
+    frame["date"] = pd.to_datetime(frame["date"], errors="coerce", utc=True).dt.tz_localize(None)
+    for column in ("lead_time_days", "occupancy_rate", "bookings"):
+        frame[column] = pd.to_numeric(frame[column], errors="coerce")
+    numeric = frame[["lead_time_days", "occupancy_rate", "bookings"]].to_numpy(dtype=float)
+    if frame["date"].isna().any() or not np.isfinite(numeric).all():
+        raise ValueError("forecast CSV must contain finite values and valid ISO dates")
+    if frame["date"].duplicated().any():
+        raise ValueError("forecast CSV must contain one observation per date")
+    if (frame["lead_time_days"] < 0).any() or (frame["lead_time_days"] > 730).any():
+        raise ValueError("lead_time_days must be between 0 and 730")
+    if ((frame["occupancy_rate"] < 0) | (frame["occupancy_rate"] > 1)).any():
+        raise ValueError("occupancy_rate must be between 0 and 1")
+    if (frame["bookings"] < 0).any():
+        raise ValueError("bookings cannot be negative")
+    frame["month"] = frame["date"].dt.month
+    frame["day_of_week"] = frame["date"].dt.day_of_week
+    return frame.sort_values("date").reset_index(drop=True)
+
+
 class ForecastEngine:
-    def __init__(self, history: pd.DataFrame | None = None, seed: int = 42) -> None:
+    def __init__(
+        self,
+        history: pd.DataFrame | None = None,
+        seed: int = 42,
+        provenance: str | None = None,
+    ) -> None:
+        synthetic = history is None
         self.history = (history if history is not None else synthetic_history(seed=seed)).copy()
         self.history = self.history.sort_values("date").reset_index(drop=True)
+        required = {"date", "month", "day_of_week", "lead_time_days", "occupancy_rate", "bookings"}
+        missing = required - set(self.history.columns)
+        if missing:
+            raise ValueError(f"forecast history is missing columns: {', '.join(sorted(missing))}")
+        if self.history["date"].duplicated().any():
+            raise ValueError("forecast history must contain one observation per date")
+        self.provenance = provenance or (
+            "synthetic seeded data; not customer history"
+            if synthetic
+            else "provided aggregated history"
+        )
+        self.model_version = (
+            "synthetic-rf-v1" if self.provenance.startswith("synthetic") else "history-rf-v1"
+        )
         if len(self.history) < 30:
             raise ValueError("at least 30 dated observations are required")
         split_at = max(1, int(len(self.history) * 0.8))
@@ -248,7 +297,7 @@ class ForecastEngine:
             "model_rmse": float(mean_squared_error(self.test["bookings"], prediction) ** 0.5),
             "baseline_mae": float(mean_absolute_error(self.test["bookings"], baseline)),
             "baseline_rmse": float(mean_squared_error(self.test["bookings"], baseline) ** 0.5),
-            "provenance": "synthetic seeded data; not customer history",
+            "provenance": self.provenance,
         }
         self.baseline_by_month = baseline_map.to_dict()
 
@@ -270,6 +319,12 @@ class ForecastEngine:
 
 @lru_cache(maxsize=1)
 def get_forecaster() -> ForecastEngine:
+    data_path = os.getenv("STAYNEST_FORECAST_DATA_PATH", "").strip()
+    if data_path:
+        path = Path(data_path)
+        return ForecastEngine(
+            load_history_csv(path), provenance=f"operator-managed aggregate CSV: {path.name}"
+        )
     return ForecastEngine()
 
 
@@ -279,14 +334,14 @@ def forecast(request: ForecastRequest) -> ForecastResponse:
     )
     reasons = [
         "Uses date, lead-time and supplied occupancy features",
-        "Training data is deterministic synthetic history",
+        f"Training provenance: {get_forecaster().provenance}",
     ]
     if fallback:
         reasons.append("Model unavailable; historical baseline used")
     return ForecastResponse(
         target_date=request.target_date,
         predicted_bookings=round(prediction, 3),
-        model_version="synthetic-rf-v1" if not fallback else "monthly-baseline-v1",
+        model_version=get_forecaster().model_version if not fallback else "monthly-baseline-v1",
         forecast_horizon_days=request.lead_time_days,
         fallback=fallback,
         reasons=reasons,

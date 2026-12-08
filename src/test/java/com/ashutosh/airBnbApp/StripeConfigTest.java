@@ -8,14 +8,14 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class StripeConfigTest {
     @Test
-    void defaultsToTestModeAndAllowsExplicitLiveModeWithMatchingCredentials() {
+    void defaultsToTestModeAndAllowsOnlyTestCredentials() {
         assertDoesNotThrow(() -> new StripeConfig("sk_test_local", "whsec_test", "test"));
-        assertDoesNotThrow(() -> new StripeConfig("sk_live_local", "whsec_live", "live"));
+        assertDoesNotThrow(() -> new StripeConfig("", "", "test"));
     }
 
     @Test
-    void rejectsMismatchedOrIncompleteLiveCredentials() {
-        assertThrows(IllegalStateException.class, () -> new StripeConfig("sk_live_local", "whsec", "test"));
+    void rejectsLiveModeAndIncompleteTestCredentials() {
+        assertThrows(IllegalStateException.class, () -> new StripeConfig("live_placeholder_not_a_secret", "whsec", "test"));
         assertThrows(IllegalStateException.class, () -> new StripeConfig("sk_test_local", "whsec", "live"));
         assertThrows(IllegalStateException.class, () -> new StripeConfig("", "", "live"));
         assertThrows(IllegalStateException.class, () -> new StripeConfig("sk_test_local", "", "test"));

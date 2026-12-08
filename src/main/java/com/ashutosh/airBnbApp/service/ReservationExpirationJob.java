@@ -7,7 +7,6 @@ import com.ashutosh.airBnbApp.repository.InventoryRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 import java.time.Clock;
@@ -22,11 +21,11 @@ public class ReservationExpirationJob {
     private final BookingRepository bookingRepository;
     private final InventoryRepository inventoryRepository;
     private final Clock clock;
+    private final OutboxService outbox;
 
     @Value("$" + "{booking.expiration.batch-size:100}")
     private int batchSize;
 
-    @Scheduled(fixedDelayString = "$" + "{booking.expiration.poll-ms:30000}")
     @Transactional
     public void expireDueReservations() {
         List<Booking> due = bookingRepository.lockExpiredReservations(LocalDateTime.now(clock), batchSize);
@@ -39,6 +38,8 @@ public class ReservationExpirationJob {
             }
             booking.setBookingStatus(BookingStatus.EXPIRED);
             bookingRepository.save(booking);
+            outbox.record("booking", booking.getId(), "BOOKING_EXPIRED",
+                    java.util.Map.of("booking_id", booking.getId(), "status", "EXPIRED"));
             log.info("Expired reservation bookingId={}", booking.getId());
         }
     }
