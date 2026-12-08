@@ -30,9 +30,10 @@ jobs:
           CREATE DATABASE staynest_it OWNER staynest_test_admin;
           SQL
           echo "password=$DB_PASSWORD" >> "$GITHUB_OUTPUT"
+      - name: Generate ephemeral test signing key
+        run: echo "JWT_SECRET_KEY=$(openssl rand -hex 32)" >> "$GITHUB_ENV"
       - run: ./mvnw --batch-mode --no-transfer-progress -Dstaynest.postgres.it=true verify
         env:
-          JWT_SECRET_KEY: local-ci-signing-secret-at-least-32-bytes
           FRONTEND_URL: http://localhost:3000
           STRIPE_SECRET_KEY: sk_test_ci_placeholder
           STRIPE_WEBHOOK_SECRET: whsec_ci_placeholder

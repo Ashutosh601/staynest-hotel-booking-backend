@@ -4,7 +4,7 @@ StayNest contains two separate cooperating services: a Java 21/Spring Boot API t
 
 ## Project boundary
 
-The repository identity is `Ashutosh601/staynest-hotel-booking-backend`; the working branch is `advanced-backend`. This checkout is separate from Wallet API. No Docker workflow is used. Do not push this branch without explicit approval.
+The repository identity is `Ashutosh601/staynest-hotel-booking-backend`; this project is maintained separately from Wallet API. No Docker workflow is used.
 
 ## Services and API contracts
 
