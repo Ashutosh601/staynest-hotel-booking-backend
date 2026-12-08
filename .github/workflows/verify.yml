@@ -1,0 +1,72 @@
+name: StayNest verification
+on:
+  push:
+    branches: [main, advanced-backend]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  java:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - name: Install native PostgreSQL for integration tests
+        id: postgres
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes postgresql postgresql-client
+          PG_VERSION="$(pg_lsclusters --no-header | awk 'NR == 1 { print $1 }')"
+          sudo pg_ctlcluster "$PG_VERSION" main start
+          DB_PASSWORD="$(openssl rand -hex 32)"
+          echo "::add-mask::$DB_PASSWORD"
+          sudo -u postgres psql --set=db_password="$DB_PASSWORD" <<'SQL'
+          CREATE ROLE staynest_test_admin LOGIN PASSWORD :'db_password';
+          CREATE DATABASE staynest_it OWNER staynest_test_admin;
+          SQL
+          echo "password=$DB_PASSWORD" >> "$GITHUB_OUTPUT"
+      - name: Generate ephemeral test signing key
+        run: echo "JWT_SECRET_KEY=$(openssl rand -hex 32)" >> "$GITHUB_ENV"
+      - run: ./mvnw --batch-mode --no-transfer-progress -Dstaynest.postgres.it=true verify
+        env:
+          FRONTEND_URL: http://localhost:3000
+          STRIPE_SECRET_KEY: sk_test_ci_placeholder
+          STRIPE_WEBHOOK_SECRET: whsec_ci_placeholder
+          STAYNEST_TEST_DATABASE_URL: jdbc:postgresql://127.0.0.1:5432/staynest_it
+          STAYNEST_TEST_DATABASE_USERNAME: staynest_test_admin
+          STAYNEST_TEST_DATABASE_PASSWORD: ${{ steps.postgres.outputs.password }}
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: services/intelligence/requirements-dev.txt
+      - run: python -m pip install -r services/intelligence/requirements-dev.txt
+      - run: python -m pip install pip-audit
+      - run: python -m pip_audit -r services/intelligence/requirements-dev.txt --progress-spinner off
+      - run: python -m ruff check services/intelligence
+      - run: python -m mypy --config-file services/intelligence/pyproject.toml
+      - run: python -m pytest services/intelligence/tests -q --cov=staynest_intelligence --cov-report=term-missing
+        env:
+          PYTHONPATH: services/intelligence/src
+  osv-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install checksum-verified OSV-Scanner
+        run: |
+          curl --fail --silent --show-error --location \
+            https://github.com/google/osv-scanner/releases/download/v2.7.1/osv-scanner_linux_amd64 \
+            --output /tmp/osv-scanner
+          echo 'fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8  /tmp/osv-scanner' | sha256sum --check
+          chmod +x /tmp/osv-scanner
+      - name: Scan Maven and Python dependencies with OSV
+        run: /tmp/osv-scanner scan source --recursive --x-exclude .git --x-exclude .venv --x-exclude target .

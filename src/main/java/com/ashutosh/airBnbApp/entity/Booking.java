@@ -47,6 +47,8 @@ public class Booking {
     @CreationTimestamp
     private LocalDateTime createdAt;
 
+    private LocalDateTime expiresAt;
+
     @UpdateTimestamp
     private LocalDateTime updatedAt;
 
@@ -67,5 +69,10 @@ public class Booking {
 
     @Column(unique = true)
     private String paymentSessionId;
+
+    private String refundId;
+
+    @Column(name = "pricing_breakdown", columnDefinition = "TEXT")
+    private String pricingBreakdown;
 
 }

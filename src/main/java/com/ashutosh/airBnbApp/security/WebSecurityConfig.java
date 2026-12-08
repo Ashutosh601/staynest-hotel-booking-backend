@@ -21,7 +21,6 @@ import org.springframework.web.servlet.HandlerExceptionResolver;
 @EnableWebSecurity
 @RequiredArgsConstructor
 public class WebSecurityConfig {
-
     private final JWTAuthFilter jwtAuthFilter;
 
     @Autowired
@@ -29,21 +28,18 @@ public class WebSecurityConfig {
     private HandlerExceptionResolver handlerExceptionResolver;
 
     @Bean
-    public SecurityFilterChain securityFilterChain(HttpSecurity httpSecurity) throws Exception {
-
-        httpSecurity
-                .csrf(csrfConfig -> csrfConfig.disable())
-                .sessionManagement(sessionConfig -> sessionConfig.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+    public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
+        http.csrf(csrf -> csrf.disable())
+                .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .addFilterBefore(jwtAuthFilter, UsernamePasswordAuthenticationFilter.class)
                 .authorizeHttpRequests(auth -> auth
+                        .requestMatchers("/auth/**", "/hotels/**", "/webhook/payment",
+                                "/actuator/health/**", "/swagger-ui/**", "/v3/api-docs/**").permitAll()
                         .requestMatchers("/admin/**").hasRole("HOTEL_MANAGER")
-                        .requestMatchers("/bookings/**").authenticated()
-                        .requestMatchers("/users/**").authenticated()
-                        .anyRequest().permitAll()
-                )
-                .exceptionHandling(exHandlingConfig -> exHandlingConfig.accessDeniedHandler(accessDeniedHandler()));
-
-        return httpSecurity.build();
+                        .requestMatchers("/bookings/**", "/users/**").authenticated()
+                        .anyRequest().denyAll())
+                .exceptionHandling(ex -> ex.accessDeniedHandler(accessDeniedHandler()));
+        return http.build();
     }
 
     @Bean
@@ -58,9 +54,7 @@ public class WebSecurityConfig {
 
     @Bean
     public AccessDeniedHandler accessDeniedHandler() {
-        return (request, response, accessDeniedException) -> {
-            handlerExceptionResolver.resolveException(request, response, null, accessDeniedException);
-        };
+        return (request, response, exception) ->
+                handlerExceptionResolver.resolveException(request, response, null, exception);
     }
-
 }

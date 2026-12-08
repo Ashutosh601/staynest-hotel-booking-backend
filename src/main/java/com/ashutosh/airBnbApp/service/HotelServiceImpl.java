@@ -115,6 +115,8 @@ public class HotelServiceImpl implements HotelService{
             throw new UnAuthorisedException("This user does not own this hotel with id: "+hotelId);
         }
 
+        if (Boolean.TRUE.equals(hotel.getActive())) return;
+
         hotel.setActive(true);
 
         // assuming only do it once
@@ -130,7 +132,7 @@ public class HotelServiceImpl implements HotelService{
                 .findById(hotelId)
                 .orElseThrow(() -> new ResourceNotFoundException("Hotel not found with ID: "+hotelId));
 
-        long daysCount = ChronoUnit.DAYS.between(hotelInfoRequestDto.getStartDate(), hotelInfoRequestDto.getEndDate())+1;
+        long daysCount = ChronoUnit.DAYS.between(hotelInfoRequestDto.getStartDate(), hotelInfoRequestDto.getEndDate());
 
         List<RoomPriceDto> roomPriceDtoList = inventoryRepository.findRoomAveragePrice(hotelId,
                 hotelInfoRequestDto.getStartDate(), hotelInfoRequestDto.getEndDate(),

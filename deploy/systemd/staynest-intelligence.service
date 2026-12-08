@@ -1,0 +1,22 @@
+[Unit]
+Description=StayNest Python intelligence advisory API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=staynest-intelligence
+Group=staynest-intelligence
+WorkingDirectory=/opt/staynest/intelligence
+EnvironmentFile=/etc/staynest/intelligence.env
+ExecStart=/opt/staynest/intelligence/.venv/bin/uvicorn staynest_intelligence.api:app --app-dir /opt/staynest/intelligence/src --host 127.0.0.1 --port 8090 --workers 2
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

@@ -15,14 +15,20 @@ import java.util.Optional;
 public interface HotelMinPriceRepository extends JpaRepository<HotelMinPrice, Long> {
 
     @Query("""
-            SELECT new com.ashutosh.airBnbApp.dto.HotelPriceDto(i.hotel, AVG(i.price))
-            FROM HotelMinPrice i
-            WHERE i.hotel.city = :city
-                AND i.date BETWEEN :startDate AND :endDate
-                AND i.hotel.active = true
-           GROUP BY i.hotel
-           """)
-    Page<HotelPriceDto> findHotelsWithAvailableInventory(
+            SELECT new com.ashutosh.airBnbApp.dto.HotelPriceDto(m.hotel, AVG(m.price))
+            FROM HotelMinPrice m
+            WHERE LOWER(m.hotel.city) = LOWER(:city)
+                AND m.date >= :startDate AND m.date < :endDate
+                AND m.hotel.active = true
+                AND EXISTS (
+                    SELECT i.id FROM Inventory i
+                    WHERE i.hotel = m.hotel AND i.date = m.date AND i.closed = false
+                      AND (i.totalCount - i.bookedCount - i.reservedCount) >= :roomsCount
+                )
+            GROUP BY m.hotel
+            HAVING COUNT(DISTINCT m.date) = :dateCount
+            ORDER BY MIN(m.hotel.id) ASC
+           """)    Page<HotelPriceDto> findHotelsWithAvailableInventory(
             @Param("city") String city,
             @Param("startDate") LocalDate startDate,
             @Param("endDate") LocalDate endDate,
