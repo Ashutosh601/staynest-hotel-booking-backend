@@ -4,7 +4,7 @@ Audit of `StayNest_Java_Python_Complete_Codex_Prompt.pdf` against the current `a
 
 | # | Requirement | Status | Evidence / remaining work |
 |---:|---|---|---|
-| 1 | Repository protection | Complete | Separate repository and `advanced-backend` branch; `main` untouched; no push; Wallet API untouched; interview document remains outside Git. |
+| 1 | Repository protection | Complete | Changes are confined to the separate StayNest repository and `advanced-backend`; publication uses the authorized review PR into `main` without force-push; Wallet API is untouched; the private interview document remains outside Git. |
 | 2 | Complete codebase audit | Partial | This 42-row crosswalk records source, test evidence, and blockers. Historical secret rotation, production query plans, and cloud operation remain outside local verification. |
 | 3 | Database architecture | Implemented locally | PostgreSQL 17.9 applies V1–V7, validates all migrations and Hibernate schema; V7 validates booking/inventory constraints. Production data rehearsal and query-plan review remain. |
 | 4 | Double-booking prevention | Partial | Row-locking inventory repository and conditional reservation update; 20 repeated two-contender PostgreSQL tests prove one winner per single-night test inventory. API-level/multi-instance production load remains. |
